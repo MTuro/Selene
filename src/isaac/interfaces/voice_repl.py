@@ -50,14 +50,16 @@ def _push_to_talk(session: VoiceSession) -> None:
 
     async def respond(audio: Any, latency: float | None) -> None:
         turn = session.start_utterance()
-        session.submit(turn, audio, latency)
-        await session.wait()
+        if turn is not None:
+            session.submit(turn, audio, latency)
+            await session.wait()
 
     with asyncio.Runner() as runner:
         try:
             while not session.exiting.is_set():
                 try:
                     if input("[ENTER to record, /q to quit] ").strip().lower() == "/q":
+                        session.request_exit()
                         break
                 except EOFError:
                     break
@@ -81,6 +83,8 @@ def _push_to_talk(session: VoiceSession) -> None:
                     continue
 
                 runner.run(respond(audio, endpoint_latency))
+        except KeyboardInterrupt:
+            session.request_exit()
         finally:
             runner.run(session.close())
 
@@ -143,11 +147,17 @@ def run_voice_repl(hands_free: bool = False) -> int:
     try:
         if hands_free:
             _print("Hands-free mode. Speak when ready. Ctrl+C to exit.\n", color="36")
-            asyncio.run(
-                listen_hands_free(
-                    session, lambda: capture_utterances(lambda: session.echo_gate, settings)
-                )
-            )
+            with asyncio.Runner() as runner:
+                try:
+                    runner.run(
+                        listen_hands_free(
+                            session, lambda: capture_utterances(lambda: session.echo_gate, settings)
+                        )
+                    )
+                except KeyboardInterrupt:
+                    if not session.exiting.is_set():
+                        session.request_exit()
+                        runner.run(session.close())
         else:
             _print("Push-to-talk mode. Press ENTER, speak, then stop talking.\n", color="36")
             _push_to_talk(session)
@@ -160,6 +170,7 @@ def run_voice_repl(hands_free: bool = False) -> int:
             shutdown_ui_executor()
         except Exception:
             logger.debug("Could not shut down UI executor", exc_info=True)
-        _print("\nGoodbye.", color="36")
+        if settings.identity_profile != "selene":
+            _print("\nGoodbye.", color="36")
 
     return 0

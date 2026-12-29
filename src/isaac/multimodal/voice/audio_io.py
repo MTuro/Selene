@@ -21,7 +21,7 @@ import os
 import time
 import wave
 from collections import deque
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -337,7 +337,7 @@ class UtteranceDetector:
 async def capture_utterances(
     echo_gate: Callable[[], bool],
     settings: Settings,
-) -> AsyncIterator[CaptureEvent]:
+) -> AsyncGenerator[CaptureEvent, None]:
     """Read continuous PortAudio frames with bounded buffering and a mic watchdog."""
     import sounddevice as sd
 

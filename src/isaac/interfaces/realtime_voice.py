@@ -8,7 +8,7 @@ import logging
 import re
 import time
 import uuid
-from collections.abc import AsyncIterable, Awaitable, Callable, Iterator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
 from contextlib import aclosing, contextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum, auto
@@ -32,6 +32,7 @@ _TEXT_AHEAD = 3
 _AUDIO_AHEAD = 1
 _STOP = re.compile(r"^stop(?:[.!?,]+\s*|$)", re.I)
 _EXIT_WORDS = {"/q", "/quit", "/exit", "exit", "quit"}
+_SELENE_FAREWELL = "The moon will be here when you return."
 
 
 class Phase(StrEnum):
@@ -153,6 +154,7 @@ class VoiceSession:
         self.echo_tail_s = echo_tail_s
         self.tts_timeout_s = tts_timeout_s
         self.exiting = asyncio.Event()
+        self._farewell_started = False
         self.active: Turn | None = None
         self._worker: asyncio.Task[None] | None = None
         self._pending: tuple[Turn, Any] | None = None
@@ -161,9 +163,15 @@ class VoiceSession:
 
     @property
     def echo_gate(self) -> bool:
-        return self._playing is not None or time.monotonic() < self._echo_until
+        return (
+            self.exiting.is_set()
+            or self._playing is not None
+            or time.monotonic() < self._echo_until
+        )
 
-    def start_utterance(self, detected_at: float | None = None) -> Turn:
+    def start_utterance(self, detected_at: float | None = None) -> Turn | None:
+        if self.exiting.is_set():
+            return None
         approval = self.active.offer if self.active and self.active.phase == Phase.IDLE else None
         self._invalidate(detected_at)
         self.active = Turn(approval=approval)
@@ -174,7 +182,7 @@ class VoiceSession:
             self._invalidate()
 
     def submit(self, turn: Turn, audio: Any, endpoint_latency_s: float | None) -> None:
-        if turn is not self.active or turn.phase != Phase.LISTENING:
+        if self.exiting.is_set() or turn is not self.active or turn.phase != Phase.LISTENING:
             return
         if endpoint_latency_s is not None:
             _metric(turn.id, "speech_endpoint", endpoint_latency_s)
@@ -188,9 +196,26 @@ class VoiceSession:
         if self._worker is not None:
             await asyncio.shield(self._worker)
 
+    def request_exit(self) -> None:
+        self.exiting.set()
+        self._invalidate()
+
     async def close(self) -> None:
+        """Drain the current turn and speak once on an explicit SELENE exit."""
         self._invalidate()
         await self.wait()
+        if not self.exiting.is_set() or self._farewell_started or not uses_selene_identity():
+            return
+        self._farewell_started = True
+        self.report(f"[{self.name}] {_SELENE_FAREWELL}")
+        if self.synthesize is None:
+            return
+        try:
+            async with asyncio.timeout(self.tts_timeout_s):
+                audio = await self.synthesize(_SELENE_FAREWELL)
+            await self.play(audio, lambda: None)
+        except Exception as exc:
+            self.report(f"Farewell audio failed: {str(exc) or type(exc).__name__}")
 
     def _invalidate(self, detected_at: float | None = None) -> None:
         self._pending = None
@@ -253,11 +278,11 @@ class VoiceSession:
         turn.spoken_command = command.strip()
         if stop := _STOP.match(command):
             turn.approval = None
-            user_text = command[stop.end() :].strip()
+            user_text = command = command[stop.end() :].strip()
             if not user_text:
                 return
-        if user_text.lower().rstrip(".!?") in _EXIT_WORDS:
-            self.exiting.set()
+        if command.strip().lower().rstrip(".!?") in _EXIT_WORDS:
+            self.request_exit()
             return
 
         from isaac.security.sanitizer import sanitize_input
@@ -387,26 +412,31 @@ class VoiceSession:
 
 async def listen_hands_free(
     session: VoiceSession,
-    microphone: Callable[[], AsyncIterable[CaptureEvent]],
+    microphone: Callable[[], AsyncGenerator[CaptureEvent, None]],
     *,
     retry_s: float = 0.5,
 ) -> None:
     """Keep opening the default mic until the session exits."""
 
     async def capture() -> None:
-        while True:
+        while not session.exiting.is_set():
             turn = None
             try:
-                async for event in microphone():
-                    if event.audio is None:
-                        turn = session.start_utterance(event.at)
-                        if event.onset_latency_s is not None:
-                            _metric(turn.id, "vad_onset_window", event.onset_latency_s)
-                    elif turn is not None:
-                        session.submit(turn, event.audio, event.endpoint_latency_s)
-                        turn = None
+                async with aclosing(microphone()) as stream:
+                    async for event in stream:
+                        if event.audio is None:
+                            turn = session.start_utterance(event.at)
+                            if turn is None:
+                                return
+                            if event.onset_latency_s is not None:
+                                _metric(turn.id, "vad_onset_window", event.onset_latency_s)
+                        elif turn is not None:
+                            session.submit(turn, event.audio, event.endpoint_latency_s)
+                            turn = None
                 raise OSError("Microphone stream ended")
             except Exception as exc:
+                if session.exiting.is_set():
+                    return
                 if turn is not None:
                     session.discard_capture(turn)
                 session.report(f"Microphone error: {exc} — retrying.")
