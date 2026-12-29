@@ -1,10 +1,14 @@
-"""Tests for the run-trace store."""
+"""Tests for the run-trace store and its CLI."""
 
 from __future__ import annotations
 
 import sqlite3
 
+import pytest
+from typer.testing import CliRunner
+
 from isaac.agents.trace import TraceStore
+from isaac.cli import app
 
 
 def test_trace_store_records_full_run_lifecycle(tmp_path) -> None:
@@ -92,3 +96,93 @@ def test_recent_runs_ordering_and_unknown_run(tmp_path) -> None:
     ids = [r["run_id"] for r in store.recent_runs()]
     assert set(ids) == {first, second}
     assert store.run_events("does-not-exist") == []
+    assert store.run_summary("does-not-exist") is None
+
+
+@pytest.fixture
+def trace_db(tmp_path, monkeypatch):
+    path = tmp_path / "traces.db"
+    monkeypatch.setattr("isaac.agents.trace.default_trace_db", lambda: path)
+    return path
+
+
+def test_trace_cli_shows_recorded_metrics_and_events_without_task_or_output(trace_db) -> None:
+    store = TraceStore(trace_db, include_content=True)
+    rid = store.start_run("sensitive task text")
+    store.record_event(rid, "tool_call", {"name": "fs_list"})
+    store.finish_run(
+        rid,
+        stopped_reason="final",
+        iterations=2,
+        output="sensitive output text",
+        prompt_tokens=123,
+        completion_tokens=45,
+        total_latency_ms=456.75,
+    )
+    assert store.run_summary(rid) == {
+        "run_id": rid,
+        "stopped_reason": "final",
+        "iterations": 2,
+        "prompt_tokens": 123,
+        "completion_tokens": 45,
+        "total_latency_ms": 456.75,
+    }
+
+    result = CliRunner().invoke(app, ["trace", rid])
+
+    assert result.exit_code == 0, result.output
+    assert f"Run {rid}  [final]  iters=2" in result.output
+    assert "Prompt tokens: 123" in result.output
+    assert "Completion tokens: 45" in result.output
+    assert "Run latency: 456.75 ms" in result.output
+    assert "tool_call" in result.output and "name=fs_list" in result.output
+    assert "sensitive task text" not in result.output
+    assert "sensitive output text" not in result.output
+
+
+def test_trace_cli_shows_known_run_with_no_events_and_preserves_unknown_exit(trace_db) -> None:
+    store = TraceStore(trace_db)
+    rid = store.start_run("pending task")
+
+    cli = CliRunner()
+    result = cli.invoke(app, ["trace", rid])
+
+    assert result.exit_code == 0, result.output
+    assert f"Run {rid}  [running]" in result.output
+    assert "Prompt tokens: 0 or unavailable" in result.output
+    assert "Completion tokens: 0 or unavailable" in result.output
+    assert "Run latency: unavailable" in result.output
+    assert "No events recorded for this run." in result.output
+    assert "pending task" not in result.output
+
+    unknown = cli.invoke(app, ["trace", "unknown"])
+    assert unknown.exit_code == 1
+    assert "No trace found for run 'unknown'." in unknown.output
+
+
+def test_trace_cli_reads_legacy_runs_without_metric_columns(trace_db) -> None:
+    with sqlite3.connect(trace_db) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE agent_runs (
+                run_id TEXT PRIMARY KEY, task TEXT NOT NULL, started_at REAL NOT NULL,
+                finished_at REAL, stopped_reason TEXT NOT NULL DEFAULT '',
+                iterations INTEGER NOT NULL DEFAULT 0, output TEXT NOT NULL DEFAULT ''
+            );
+            INSERT INTO agent_runs VALUES (
+                'legacy', 'legacy task text', 1700000000, 1700000001, 'final', 1,
+                'legacy output text'
+            );
+            """
+        )
+
+    result = CliRunner().invoke(app, ["trace", "legacy"])
+
+    assert result.exit_code == 0, result.output
+    assert "Run legacy  [final]  iters=1" in result.output
+    assert "Prompt tokens: 0 or unavailable" in result.output
+    assert "Completion tokens: 0 or unavailable" in result.output
+    assert "Run latency: unavailable" in result.output
+    assert "No events recorded for this run." in result.output
+    assert "legacy task text" not in result.output
+    assert "legacy output text" not in result.output

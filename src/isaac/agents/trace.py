@@ -190,6 +190,16 @@ class TraceStore:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def run_summary(self, run_id: str) -> dict | None:
+        """Return run metadata without the stored task and output."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT run_id, stopped_reason, iterations, prompt_tokens, completion_tokens, "
+                "total_latency_ms FROM agent_runs WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
     def run_events(self, run_id: str) -> list[dict]:
         with self._connect() as conn:
             rows = conn.execute(
