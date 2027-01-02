@@ -366,8 +366,13 @@ ISAAC_VOICE_TTS_EDGE_VOICE=pt-BR-ThalitaMultilingualNeural
 Run `isaac voice --hands-free` for continuous listening. Start speaking to
 interrupt a reply and ask your next question. “Stop” by itself ends the current
 reply and leaves the microphone listening. Run `isaac voice` for push-to-talk,
-then press Enter before each utterance. Say “quit” or press Ctrl+C to exit.
-Push-to-talk also accepts `/q` at the prompt.
+then press Enter before each utterance. Say “quit” or “Selene, quit” in either
+mode, type `/q` at the push-to-talk prompt, or press Ctrl+C during an active
+session. SELENE stops listening, prints “The moon will be here when you return.”
+and plays that sentence through the configured TTS before exiting. The text
+remains available if TTS or playback fails. Terminal EOF closes push-to-talk
+quietly. Startup failures, a further interrupt during shutdown, or forced
+termination can end the session without completing the farewell.
 
 On first use, faster-whisper may download the `base` model if it is absent
 from the local cache. Terminal voice transcribes locally. Speak in Portuguese
@@ -376,8 +381,8 @@ Marcos when appropriate. “Selene” is an optional form of address. The termin
 shows the original transcript before normalizing the spoken name.
 
 Edge TTS requires internet and sends each reply segment to Microsoft's service.
-If synthesis or playback fails, the terminal keeps the text reply visible and
-accepts another turn. For local speech output, select `piper` and point
+If audio fails during a conversation, the terminal keeps the text reply
+visible and accepts another turn. For local speech output, select `piper` and point
 `ISAAC_VOICE_TTS_VOICE` to a Piper model.
 
 ##### Verify barge-in on a Logitech G535
@@ -406,6 +411,17 @@ accepts another turn. For local speech output, select `piper` and point
 5. While idle, unplug and reconnect the receiver. Confirm that hands-free mode
    resumes capture and answers another question. If PipeWire changes its defaults
    after reconnecting, select the G535 again and relaunch voice mode.
+
+##### Verify the farewell
+
+1. Start `isaac voice --hands-free` with the SELENE identity and a working TTS
+   provider. Say “Selene, quit.” Keep speaking while the farewell plays and
+   verify that it plays once, finishes before the CLI exits, and triggers no
+   additional microphone turn.
+2. Repeat with `isaac voice`. Check a spoken “quit” after pressing Enter,
+   `/q` at the prompt, and Ctrl+C in fresh sessions. Each should finish with
+   the same sentence. With TTS unavailable, the sentence should appear once
+   as text and the command should still exit.
 
 ##### Hands-free sensitivity and timeouts
 
