@@ -136,7 +136,7 @@ isaac agent "Summarise today's top Hacker News post" --tools browser,web_search 
 
 # Inspect past runs (metadata-only SQLite traces by default)
 isaac trace                 # list recent runs
-isaac trace <run_id>        # replay one run's event stream
+isaac trace <run_id>        # show one run's metrics and events
 
 # Pick a model for the GPU you actually have — each preset pins a model *and*
 # the loop settings that model needs (see docs/MODELS.md).
@@ -186,6 +186,11 @@ isaac audit --last 20
 isaac memory "search term"
 isaac connectors
 ```
+
+`isaac trace <run_id>` shows recorded prompt and completion tokens and total run
+latency before the event list. Providers may omit usage for some or all responses,
+so reported totals can be partial. A stored zero token count can represent actual
+zero usage, missing provider data, or an older trace without counters.
 
 ---
 

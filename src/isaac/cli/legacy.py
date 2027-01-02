@@ -779,10 +779,25 @@ if TYPE_CHECKING or typer is not None:
                 )
             return
 
-        events = store.run_events(run_id)
-        if not events:
+        run = store.run_summary(run_id)
+        if run is None:
             typer.echo(f"No trace found for run '{run_id}'.")
             raise typer.Exit(1)
+
+        typer.echo(
+            f"Run {run['run_id']}  [{run['stopped_reason'] or 'running'}]  "
+            f"iters={run['iterations']}"
+        )
+        prompt_tokens = run["prompt_tokens"] or "0 or unavailable"
+        completion_tokens = run["completion_tokens"] or "0 or unavailable"
+        latency_ms = run["total_latency_ms"]
+        latency = f"{latency_ms:.2f} ms" if latency_ms else "unavailable"
+        typer.echo(f"  Prompt tokens: {prompt_tokens}  Completion tokens: {completion_tokens}")
+        typer.echo(f"  Run latency: {latency}")
+
+        events = store.run_events(run_id)
+        if not events:
+            typer.echo("No events recorded for this run.")
         for e in events:
             ts = _dt.fromtimestamp(e["ts"]).strftime("%H:%M:%S")
             try:
