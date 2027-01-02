@@ -27,10 +27,13 @@ You will receive an acknowledgement within **48 hours** and a full response with
 
 ## Security Architecture
 
+See the [SELENE threat model](docs/THREAT_MODEL.md) for trust boundaries,
+execution scopes, and remaining risks.
+
 I.S.A.A.C. is designed with multiple defence-in-depth layers. Understanding the security model helps contributors assess risk correctly:
 
 ### Execution Isolation
-- All user-generated code runs in **ephemeral Docker containers** with:
+- Python submitted to the code executor runs in **ephemeral Docker containers** with:
   - `--network=none` (total network isolation)
   - `--cap-drop=ALL` (no Linux capabilities)
   - Read-only root filesystem
@@ -53,7 +56,7 @@ I.S.A.A.C. is designed with multiple defence-in-depth layers. Understanding the 
   or a pre-issued operator token.
 
 ### Prompt Injection Guard
-- `guard_node` uses regex patterns + LLM analysis to detect and reject prompt injection attempts before any task processing
+- `guard_node` uses regex patterns + LLM analysis to detect and reject prompt injection attempts on graph routes that enter the guard
 
 ---
 
@@ -62,9 +65,10 @@ I.S.A.A.C. is designed with multiple defence-in-depth layers. Understanding the 
 - The AST import scanner is a defence-in-depth measure, not a sandbox replacement. The Docker container is the primary isolation boundary.
 - Read-only graph connectors receive short-lived, one-use grants internally.
   Shell connector execution is never auto-authorized by that path.
-- Cron tasks are inert unless created with explicit unattended approval. Even
-  approved tasks remain subject to non-overridable critical constitutional
-  rules and one-use connector tokens.
+- Cron tasks require explicit unattended approval and constitutional review.
+  Connector calls use one-use tokens. An approved pre-run script or script-only
+  job that passes review runs in a host shell with a timeout and inherits the
+  scheduler's environment and permissions.
 - Filesystem tools share a credential deny-list for `.ssh`, cloud credentials,
   `.env*`, private keys, and equivalent protected paths.
 
@@ -83,12 +87,11 @@ or other sensitive material. Close or hide sensitive windows before approving
 visual interpretation, and inspect the proposed action shown by the app before
 approving desktop input.
 
-The OpenAI `gpt-5.6-sol` computer mode follows the same boundary for every
-action batch: the model proposes actions, the native app displays the proposal,
-and execution waits for explicit approval of that batch. Approval is never
-promoted into a global or task-wide permission. The model receives the
-post-action screenshot, so anything visible on any captured monitor can be
-disclosed to that provider.
+In the separate OpenAI `gpt-5.6-sol` computer mode, each batch with desktop
+input requires explicit approval of those actions. Screenshot-only and
+wait-only batches run without a per-batch prompt. After an accepted batch, the
+app sends the captured screen to OpenAI as the computer tool result. Close or
+hide sensitive windows before starting this mode.
 
 Cloud keys saved through the app are stored through the operating-system
 keyring (Windows Credential Manager). The local FastAPI server binds only to

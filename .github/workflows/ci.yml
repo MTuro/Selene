@@ -45,10 +45,70 @@ jobs:
         run: python scripts/forbidden_terms.py
 
       - name: Security audit (pip-audit)
+        shell: bash
         run: |
-          pip install pip-audit
-          pip-audit --desc --format=json --output=pip-audit-report.json || true
-          cat pip-audit-report.json | jq -r '.vulnerabilities[] | "\(.package) \(.installed_version) \(.vulnerabilities[0].id) \(.vulnerabilities[0].description)"' || true
+          if ! pip install pip-audit >/dev/null 2>&1; then
+            echo "::error::Could not install pip-audit."
+            exit 1
+          fi
+          report=$(mktemp)
+          trap 'rm -f "$report"' EXIT
+          audit_status=0
+          # Both findings and fatal errors can return 1. Require a fresh, valid report.
+          pip-audit --desc --format=json --output="$report" >/dev/null 2>&1 || audit_status=$?
+          if [[ "$audit_status" != 0 && "$audit_status" != 1 ]]; then
+            echo "::error::pip-audit failed (exit $audit_status)."
+            exit 1
+          fi
+          if [[ ! -s "$report" ]]; then
+            echo "::error::pip-audit produced no JSON report (exit $audit_status)."
+            exit 1
+          fi
+          if ! summary=$(jq -c -e -s '
+            def valid_dependency:
+              type == "object" and (.name | type == "string") and
+              (if has("skip_reason") then
+                 (.skip_reason | type == "string") and (has("vulns") | not)
+               else
+                 (.version | type == "string") and (.vulns | type == "array") and
+                 all(.vulns[]; type == "object" and (.id | type == "string" and length > 0)
+                   and (.description | type == "string" or type == "null"))
+               end);
+            select(length == 1) | .[0]
+            | select(type == "object" and (.dependencies | type == "array")
+                and all(.dependencies[]; valid_dependency))
+            | {
+                audited: ([.dependencies[] | select(has("vulns"))] | length),
+                skipped: ([.dependencies[] | select(has("skip_reason"))] | length),
+                findings: [.dependencies[] as $dep | $dep.vulns[]? |
+                    {package: $dep.name, version: $dep.version, id, description}]
+              }
+          ' "$report" 2>/dev/null); then
+            echo "::error::pip-audit produced a malformed JSON report."
+            exit 1
+          fi
+          read -r audited skipped findings < <(
+            jq -r '[.audited, .skipped, (.findings | length)] | @tsv' <<< "$summary"
+          )
+          if (( (audit_status == 0 && findings > 0) || (audit_status == 1 && findings == 0) )); then
+            echo "::error::pip-audit exit status disagrees with the JSON report."
+            exit 1
+          fi
+          if (( skipped > 0 )); then
+            printf '::warning::pip-audit skipped dependencies (%s).\n' "$skipped"
+          fi
+          if (( findings > 0 )); then
+            echo "::warning::pip-audit found known vulnerabilities. See the job summary."
+            # Keep advisory text outside the runner's command stream.
+            {
+              printf '### pip-audit findings\n\n'
+              jq -ac '.findings[]' <<< "$summary" | sed 's/^/    /'
+            } >> "$GITHUB_STEP_SUMMARY"
+          elif (( audited > 0 )); then
+            echo "pip-audit found no known vulnerabilities in the audited dependencies."
+          else
+            echo "pip-audit did not audit any dependencies."
+          fi
 
   test:
     name: Test Suite (Python ${{ matrix.python-version }})
