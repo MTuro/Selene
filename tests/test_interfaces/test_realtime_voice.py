@@ -271,12 +271,14 @@ async def test_interruption_cancels_blocked_synthesis_and_bounds_queued_sentence
     assert asyncio.all_tasks() == tasks_before
 
 
-async def test_recovers_from_mic_disconnect_and_empty_transcript():
+async def test_recovers_from_mic_disconnect_and_empty_transcript(monkeypatch):
     import time
 
+    from isaac.config.settings import get_settings
     from isaac.interfaces.realtime_voice import listen_hands_free
     from isaac.multimodal.voice.audio_io import CaptureEvent
 
+    monkeypatch.setattr(get_settings(), "identity_profile", "isaac")
     opens = 0
     transcribed = []
     reports = []
@@ -453,3 +455,98 @@ async def test_conversation_uses_direct_voice_route(monkeypatch, question, answe
     await asyncio.wait_for(session.wait(), 3)
     assert " ".join(spoken) == answer
     assert len(calls) == model_calls
+
+
+async def test_farewell_blocks_late_capture_and_discards_voice_approval(monkeypatch):
+    from isaac.config.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "identity_profile", "selene")
+    playing = asyncio.Event()
+    finish = asyncio.Event()
+    heard = []
+    reports = []
+
+    async def synthesize(text):
+        return text
+
+    async def play(audio, on_start):
+        on_start()
+        playing.set()
+        await finish.wait()
+        heard.append(audio)
+
+    session = VoiceSession(None, {}, str, synthesize, play, reports.append)
+    turn = session.start_utterance()
+    turn.approval = turn.offer = object()
+    session.submit(turn, "Selene, quit!", None)
+    async with asyncio.timeout(1):
+        await session.exiting.wait()
+        closing = asyncio.create_task(session.close())
+        try:
+            await playing.wait()
+            assert turn.approval is None and turn.offer is None
+            assert session.echo_gate
+            assert session.start_utterance() is None
+            session.submit(turn, "confirm tests", None)
+            session.request_exit()
+            assert not closing.done()
+        finally:
+            finish.set()
+            await closing
+        await session.close()
+
+    farewell = "The moon will be here when you return."
+    assert heard == [farewell]
+    assert reports == [
+        ">>> Selene, quit!",
+        "Address recognized: SELENE, quit!",
+        f"[SELENE] {farewell}",
+    ]
+
+
+@pytest.mark.parametrize("failure", ["missing", "synthesis", "playback", "tts timeout"])
+async def test_farewell_audio_failure_leaves_text_and_finishes(monkeypatch, failure):
+    from isaac.config.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "identity_profile", "selene")
+    calls = []
+    reports = []
+
+    async def synthesize(text):
+        calls.append(("synthesized", text))
+        if failure == "synthesis":
+            raise OSError("synthesis failed")
+        if failure == "tts timeout":
+            await asyncio.Event().wait()
+        return "audio"
+
+    async def play(audio, _on_start):
+        calls.append(("played", audio))
+        assert failure == "playback"
+        raise OSError("playback failed")
+
+    session = VoiceSession(
+        None,
+        {},
+        str,
+        None if failure == "missing" else synthesize,
+        play,
+        reports.append,
+        tts_timeout_s=0,
+    )
+    session.request_exit()
+    tasks_before = asyncio.all_tasks()
+    async with asyncio.timeout(1):
+        await session.close()
+        await session.close()
+
+    farewell = "The moon will be here when you return."
+    assert reports[0] == f"[SELENE] {farewell}"
+    expected = [] if failure == "missing" else [("synthesized", farewell)]
+    if failure == "playback":
+        expected.append(("played", "audio"))
+    assert calls == expected
+    assert len(reports) == (1 if failure == "missing" else 2)
+    if failure != "missing":
+        assert reports[1].startswith("Farewell audio failed:")
+    assert asyncio.all_tasks() == tasks_before
