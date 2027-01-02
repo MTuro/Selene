@@ -684,6 +684,7 @@ isaac models use good          # prints the .env block to paste
 | `isaac run` | Rich text REPL |
 | `isaac voice [--hands-free]` | Voice REPL |
 | `isaac projects` | Register local projects, set operation permissions and review verified experience. [Project tool guide](docs/PROJECT_TOOLS.md) |
+| `python -m isaac.cli.local_coding task.json` | Preview Ollama-generated edits on a local Linux Git worktree |
 | `isaac vision <path> --prompt "..."` | Vision query |
 | `isaac improve [--report]` | Run self-improvement cycle |
 | `isaac trace [run_id]` | Inspect past runs |
@@ -698,6 +699,31 @@ isaac models use good          # prints the .env block to paste
 | `isaac memory "query"` | Search memory |
 | `isaac connectors` | Manage connectors |
 | `isaac kanban <subcommand>` | Task board management |
+
+### Local coding executor
+
+With `k2-horizon:8k` available in Ollama at `http://127.0.0.1:11434`, run
+this preview from the repository root:
+
+```bash
+PYTHONPATH=src python -m isaac.cli.local_coding --dry-run - <<'JSON'
+{
+  "repository_path": ".",
+  "objective": "Add a sentence to the package docstring saying Selene can run locally.",
+  "allowed_files": ["src/isaac/__init__.py"],
+  "acceptance_criteria": ["The package docstring mentions local execution."],
+  "retry_limit": 1
+}
+JSON
+```
+
+List the specific files relevant to the task in priority order. The executor
+reserves 2,048 tokens for generation and 512 for safety within the 8,192-token
+window. The JSON result includes the preview diff, skipped files, token counts
+across attempts, duration, status, and files actually written. Use `--apply`
+to write a newly generated set of edits to the worktree. Existing files must
+be UTF-8 text, and new files require an existing parent directory. Review the
+diff and verify the acceptance criteria with your own tests.
 
 ---
 
